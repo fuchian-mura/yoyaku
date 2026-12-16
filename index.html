@@ -136,6 +136,22 @@
 
   .result{max-width:520px;margin:48px auto;padding:0 24px;text-align:center}
   .result h2{font-size:22px;margin:10px 0}
+  /* 予約の確認・変更・キャンセル */
+  .manage{max-width:560px;text-align:left}
+  .manage h2{text-align:center}
+  .mrow{display:grid;grid-template-columns:7em 1fr;gap:4px 12px;border-top:1px solid var(--line);padding:10px 0;font-size:14px}
+  .mrow:last-of-type{border-bottom:1px solid var(--line)}
+  .mrow dt{color:var(--sub)} .mrow dd{margin:0}
+  .mact{margin-top:28px}
+  .mact h3{margin-top:0}
+  .refund{background:var(--accent-tint);border-radius:4px;padding:12px 14px;font-size:14px;margin:8px 0 14px}
+  .refund b{font-size:18px;color:var(--accent)}
+  .btn.danger{background:#fff;color:var(--warn);border:1px solid var(--warn)}
+  .btn.danger:hover{background:#FBEDEA}
+  .mbtns{display:grid;gap:10px}
+  .mstatus{text-align:center;font-weight:700;padding:8px;border-radius:4px;margin:0 0 16px}
+  .mstatus.ok{background:var(--accent-tint);color:var(--accent)}
+  .mstatus.bad{background:#FBEDEA;color:var(--warn)}
   .mark{width:56px;height:56px;border-radius:50%;margin:0 auto;display:flex;align-items:center;justify-content:center;font-size:28px;color:#fff;background:#3D8B5A}
   .mark.wait{background:var(--accent)} .mark.bad{background:var(--warn)}
   .spin{width:22px;height:22px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp 1s linear infinite;display:inline-block;vertical-align:middle}
@@ -232,14 +248,17 @@
 <!-- 支払い後の画面 -->
 <div class="result" id="done" hidden></div>
 
+<!-- 予約の確認・変更・キャンセル（確認メールのリンクから） -->
+<div class="result manage" id="manage" hidden></div>
+
 <footer id="foot"></footer>
 
 <script>
 /* ★ Apps Script のウェブアプリのURL（/exec で終わるもの）をここに入れてください */
-var API_URL = 'https://script.google.com/macros/s/AKfycbxFkb2-yn2p17AuwswEo5o0M2c4KuBBpBspBzkEMjd1tADOddeI_U2U73lwEzKQF5bn/exec';
+var API_URL = 'https://script.google.com/macros/s/ここにIDが入ります/exec';
 
 var Q = new URLSearchParams(location.search);
-var BOOT = { page: Q.get('page') === 'done' ? 'done' : 'book', id: Q.get('id') || '', room: Q.get('room') || '', test: Q.get('test') || '' };
+var BOOT = { page: ({done:1,manage:1})[Q.get('page')] ? Q.get('page') : 'book', id: Q.get('id') || '', k: Q.get('k') || '', room: Q.get('room') || '', test: Q.get('test') || '' };
 var S = { cfg:null, roomId:null, plan:null, ym:null, avail:{}, date:null, start:null, seq:0, locked:false };
 var $ = function(id){ return document.getElementById(id); };
 var WD = ['日','月','火','水','木','金','土'];
@@ -249,7 +268,7 @@ var TWO_DAY = '2d';
 /* Apps Script に問い合わせる（Googleへのログインは不要） */
 function run(fn){
   var args = Array.prototype.slice.call(arguments,1);
-  var req = fn === 'createBooking'
+  var req = /^(createBooking|cancelBooking|changeBooking)$/.test(fn)
     ? fetch(API_URL, { method:'POST', body: JSON.stringify({ fn: fn, args: args }) })
     : fetch(API_URL + '?api=' + encodeURIComponent(fn) + '&args=' + encodeURIComponent(JSON.stringify(args)));
   return req.then(function(r){ return r.json(); }).then(function(j){
@@ -284,6 +303,7 @@ run('getPublicConfig', BOOT.test || '').then(function(cfg){
     (cfg.legalUrl ? '　<a href="'+esc(cfg.legalUrl)+'" target="_blank">特定商取引法に基づく表記</a>' : '');
   $('loading').hidden = true;
   if (BOOT.page === 'done') return showDone(BOOT.id);
+  if (BOOT.page === 'manage') return showManage();
   initBook();
 }).catch(function(e){ $('loading').innerHTML = '<p class="err">読み込めませんでした：'+esc(errMsg(e))+'</p>'; });
 
@@ -528,7 +548,7 @@ function showDone(id){
     if(st.status==='confirmed'){
       box.innerHTML = '<div class="mark">✓</div><h2>ご予約が確定しました</h2>'+
         '<p>'+esc(st.room)+'（'+esc(st.plan)+'）<br>'+when+'<br>'+yen(st.amount)+'（お支払い済み）</p>'+
-        '<p class="hint">確認メールをお送りしました。届かない場合はお電話でお問い合わせください。</p>'+
+        '<p class="hint">確認メールをお送りしました。届かない場合はお電話でお問い合わせください。<br>日時の変更・キャンセルは、確認メールのリンクから手続きできます。</p>'+
         '<a class="btn line" href="'+esc(S.cfg.siteUrl)+'">'+esc(S.cfg.facility)+'のサイトへ戻る</a>';
     } else if(st.status==='pending'){
       box.innerHTML = wait+'<h2>お支払いを確認しています</h2><p>'+esc(st.room)+'<br>'+when+'</p>'+
@@ -549,6 +569,140 @@ function showDone(id){
       if(st.status==='pending' && Date.now()-started < 40*60000) setTimeout(poll, 4000);
     }).catch(function(e){ box.innerHTML = '<div class="mark bad">!</div><h2>予約が見つかりません</h2><p class="hint">'+esc(errMsg(e))+'</p>'; });
   })();
+}
+/* ---------- 予約の確認・変更・キャンセル ---------- */
+var M = { info:null, ym:null, avail:{}, date:null, start:null, seq:0, busy:false };
+function whenOf(st){
+  return st.endDate && st.endDate !== st.date
+    ? dateLabel(st.date)+' '+st.start+' 〜<br>'+dateLabel(st.endDate)+' '+st.end
+    : dateLabel(st.date)+' '+st.start+'〜'+st.end;
+}
+function showManage(){
+  var box = $('manage');
+  box.hidden = false;
+  box.innerHTML = '<div class="mark wait"><span class="spin"></span></div><h2>ご予約を確認しています</h2>';
+  run('getManageInfo', BOOT.id, BOOT.k).then(function(info){ M.info = info; drawManage(); })
+    .catch(function(e){ box.innerHTML = '<div class="mark bad">!</div><h2>ご予約が見つかりません</h2><p class="hint" style="text-align:center">'+esc(errMsg(e))+
+      '<br>確認メールのリンクをもう一度開くか、お電話（'+esc(S.cfg.tel)+'）でお問い合わせください。</p>'; });
+}
+function drawManage(msg){
+  var i = M.info, box = $('manage');
+  var status = i.status==='confirmed' ? '<p class="mstatus ok">ご予約は確定しています</p>'
+    : i.status==='canceled' ? '<p class="mstatus bad">このご予約はキャンセル済みです</p>'
+    : i.status==='refund_wait' ? '<p class="mstatus bad">キャンセル済みです（ご返金の手続き中）</p>'
+    : '<p class="mstatus bad">お電話でお問い合わせください</p>';
+  var h = '<h2>ご予約の確認</h2>'+(msg||'')+status+'<dl>'+
+    row('予約ID', esc(i.id))+row('スペース', esc(i.room))+row('利用日時', whenOf(i))+row('プラン', esc(i.plan))+
+    row('オプション', esc(i.options))+row('人数', esc(i.people)+'名')+row('お支払い', yen(i.amount)+'（'+esc(i.method)+'）')+'</dl>';
+  if(i.status==='confirmed'){
+    if(i.canChange || i.canCancel){
+      h += '<div class="mact">';
+      if(i.canChange) h += '<h3>日時を変更する</h3><p class="hint">同じスペース・同じプランで、あと'+i.changesLeft+'回変更できます。料金が変わる変更（プランやスペースの変更）は、キャンセルして取り直すか、お電話でご連絡ください。</p>'+
+        '<button class="btn line" id="mChange">別の日時を選ぶ</button><div id="mChangeBox" hidden></div>';
+      if(i.canCancel) h += '<h3 style="margin-top:28px">キャンセルする</h3>'+
+        '<div class="refund">今キャンセルした場合のご返金額：<b>'+yen(i.refundAmount)+'</b>'+
+        (i.refundRate>=1?'（全額）':i.refundRate>0?'（お支払い額の'+Math.round(i.refundRate*100)+'%）':'（返金なし）')+
+        '<br><span class="hint">ご返金はお支払い方法（'+esc(i.method)+'）へ行います。</span></div>'+
+        '<button class="btn danger" id="mCancel">この予約をキャンセルする</button>';
+      h += '<p class="err" id="mErr"></p></div>';
+    } else {
+      h += '<p class="hint" style="margin-top:20px">ご利用日の当日は、Webでの変更・キャンセルはできません。お電話（'+esc(i.tel)+'）でご連絡ください。</p>';
+    }
+  }
+  h += '<p class="hint" style="margin-top:24px;text-align:center"><a href="'+esc(S.cfg.siteUrl)+'">'+esc(S.cfg.facility)+'のサイトへ</a></p>';
+  box.innerHTML = h;
+  if($('mChange')) $('mChange').onclick = openChange;
+  if($('mCancel')) $('mCancel').onclick = doCancel;
+  function row(k,v){ return '<div class="mrow"><dt>'+k+'</dt><dd>'+v+'</dd></div>'; }
+}
+function doCancel(){
+  var i = M.info;
+  if(M.busy) return;
+  if(!confirm('この予約をキャンセルします。\n返金額：'+yen(i.refundAmount)+'\n\nキャンセルすると元に戻せません。よろしいですか？')) return;
+  M.busy = true; $('mCancel').disabled = true; $('mCancel').textContent = 'キャンセルしています…';
+  run('cancelBooking', BOOT.id, BOOT.k).then(function(r){
+    M.busy = false; i.status = r.status;
+    drawManage('<p style="text-align:center">'+(r.status==='canceled'
+      ? 'キャンセルが完了しました。'+(r.refundAmount>0?yen(r.refundAmount)+'をお支払い方法へ返金しました（反映までの日数はカード会社・PayPayにより異なります）。':'')
+      : 'キャンセルを受け付けました。ご返金の手続きに少しお時間をいただいております。済みしだい返金いたします。')+
+      '<br>確認のメールをお送りしました。</p>');
+  }).catch(function(e){ M.busy = false; $('mCancel').disabled = false; $('mCancel').textContent = 'この予約をキャンセルする'; $('mErr').textContent = errMsg(e); });
+}
+function openChange(){
+  var box = $('mChangeBox');
+  $('mChange').hidden = true; box.hidden = false;
+  box.innerHTML = '<div class="calnav"><button class="chev" id="mPrev" aria-label="前の月">‹</button><span class="ym" id="mYm"></span><button class="chev" id="mNext" aria-label="次の月">›</button></div>'+
+    '<table class="cal"><thead><tr>'+WD.map(function(w,i){ return '<th class="'+(i===0?'sun':i===6?'sat':'')+'">'+w+'</th>'; }).join('')+'</tr></thead><tbody id="mCal"></tbody></table>'+
+    '<p class="calnote" id="mNote"></p><div class="times" id="mTimes"></div>'+
+    '<div id="mPick" hidden style="margin-top:14px"><p id="mPickText" style="font-weight:700"></p><button class="btn" id="mDo">この日時に変更する</button></div>'+
+    '<button class="btn line" id="mClose" style="margin-top:10px">変更をやめる</button>';
+  $('mPrev').onclick = function(){ mMove(-1); }; $('mNext').onclick = function(){ mMove(1); };
+  $('mClose').onclick = function(){ M.date = null; M.start = null; drawManage(); };
+  $('mDo').onclick = doChange;
+  M.ym = M.info.date.slice(0,7) < S.cfg.today.slice(0,7) ? S.cfg.today.slice(0,7) : M.info.date.slice(0,7);
+  mLoadMonth();
+}
+function mMove(diff){
+  var y=+M.ym.slice(0,4), m=+M.ym.slice(5,7)+diff;
+  if(m<1){m=12;y--;} if(m>12){m=1;y++;}
+  M.ym = y+'-'+('0'+m).slice(-2); mLoadMonth();
+}
+function mLoadMonth(){
+  var seq = ++M.seq, b = monthBounds();
+  $('mPrev').disabled = M.ym <= b.min; $('mNext').disabled = M.ym >= b.max;
+  M.avail = {}; M.date = null; M.start = null; $('mTimes').innerHTML = ''; $('mPick').hidden = true; mDraw();
+  $('mNote').innerHTML = '<span class="spin" style="width:12px;height:12px;border-width:2px"></span> 空きを確認しています';
+  run('getChangeMonth', BOOT.id, BOOT.k, M.ym).then(function(av){
+    if(seq!==M.seq) return; M.avail = av; $('mNote').textContent = '変更できる日を表示しています（'+M.info.plan+'）'; mDraw();
+  }).catch(function(e){ if(seq===M.seq) $('mNote').innerHTML = '<span class="err">'+esc(errMsg(e))+'</span>'; });
+}
+function mDraw(){
+  var y=+M.ym.slice(0,4), m=+M.ym.slice(5,7);
+  $('mYm').textContent = y+'年 '+m+'月';
+  var first = new Date(M.ym+'-01T12:00:00+09:00').getUTCDay(), days = new Date(Date.UTC(y,m,0)).getUTCDate(), cells = [];
+  for(var i=0;i<first;i++) cells.push('<td class="off"></td>');
+  for(var d=1; d<=days; d++){
+    var ds = M.ym+'-'+('0'+d).slice(-2), ok = !!M.avail[ds], wd = (first+d-1)%7, sel = ds===M.date;
+    var mk = !ok ? '' : (M.avail[ds]==='booked' ? '<span class="mk some" aria-hidden="true">△</span>' : '<span class="mk" aria-hidden="true">〇</span>');
+    cells.push('<td class="'+(ok||sel?'':'off')+(sel?' sel':'')+'"><button class="d'+(wd===0?' sun':wd===6?' sat':'')+'" data-d="'+ds+'"'+(ok?'':' disabled')+
+      ' aria-label="'+dateLabel(ds)+(ok?'':' 変更できません')+'">'+d+mk+'</button></td>');
+  }
+  while(cells.length%7) cells.push('<td class="off"></td>');
+  var rows=''; for(var k=0;k<cells.length;k+=7) rows += '<tr>'+cells.slice(k,k+7).join('')+'</tr>';
+  $('mCal').innerHTML = rows;
+  each($('mCal').querySelectorAll('.d:not(:disabled)'), function(b){ b.onclick = function(){ M.date = b.dataset.d; M.start = null; mDraw(); mLoadSlots(); }; });
+}
+function mLoadSlots(){
+  var seq = ++M.seq, i = M.info, two = i.planKey === TWO_DAY;
+  $('mPick').hidden = true; $('mTimes').innerHTML = '<span class="spin"></span>';
+  run('getChangeSlots', BOOT.id, BOOT.k, M.date).then(function(r){
+    if(seq!==M.seq) return;
+    if(!r.slots.length){ $('mTimes').innerHTML = '<p class="hint">この日は空きがなくなりました。</p>'; return; }
+    var hours = two ? 0 : +i.planKey;
+    if(two){ $('mTimes').innerHTML = ''; mPick(r.slots[0]); return; }
+    $('mTimes').innerHTML = r.slots.map(function(t){ return '<button class="t" data-t="'+t+'" aria-pressed="false">'+t+'<small>〜'+addMin(t,hours*60)+'</small></button>'; }).join('');
+    each($('mTimes').children, function(b){ b.onclick = function(){
+      each($('mTimes').children, function(x){ x.setAttribute('aria-pressed', x===b?'true':'false'); }); mPick(b.dataset.t); }; });
+  }).catch(function(e){ $('mTimes').innerHTML = '<p class="err">'+esc(errMsg(e))+'</p>'; });
+}
+function mPick(t){
+  var i = M.info, two = i.planKey === TWO_DAY;
+  M.start = t;
+  $('mPickText').innerHTML = '変更後：'+(two ? dateLabel(M.date)+' '+t+' 〜<br>'+dateLabel(nextDate(M.date))+' '+S.cfg.rooms[i.roomId].closeTime
+    : dateLabel(M.date)+' '+t+'〜'+addMin(t, +i.planKey*60));
+  $('mPick').hidden = false;
+}
+function doChange(){
+  if(M.busy || !M.date || !M.start) return;
+  if(!confirm('ご予約の日時を変更します。\n変更は1回までで、このあと再度の変更はできません。よろしいですか？')) return;
+  M.busy = true; $('mDo').disabled = true; $('mDo').textContent = '変更しています…';
+  run('changeBooking', BOOT.id, BOOT.k, M.date, M.start).then(function(r){
+    M.busy = false;
+    run('getManageInfo', BOOT.id, BOOT.k).then(function(info){ M.info = info; drawManage('<p style="text-align:center">日時を変更しました。確認のメールをお送りしました。</p>'); });
+  }).catch(function(e){
+    M.busy = false; $('mDo').disabled = false; $('mDo').textContent = 'この日時に変更する'; $('mErr').textContent = errMsg(e);
+    if(/埋まって/.test(errMsg(e))) mLoadSlots();
+  });
 }
 </script>
 </body>
